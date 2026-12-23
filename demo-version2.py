@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -10,6 +11,44 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 selected_device_serial = ""
 selected_device_var = None
 device_info_cache = {}
+
+
+def find_adb():
+    """查找 adb 的绝对路径。
+    从 Finder 启动的 .app 拿不到终端里的 PATH（通常只有 /usr/bin:/bin:/usr/sbin:/sbin），
+    所以除了 PATH 之外还要探测 Android SDK 与常见安装位置。"""
+    found = shutil.which("adb")
+    if found:
+        return found
+
+    home = os.path.expanduser("~")
+    candidates = []
+    for env_name in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        sdk = os.environ.get(env_name)
+        if sdk:
+            candidates.append(os.path.join(sdk, "platform-tools", "adb"))
+    candidates += [
+        os.path.join(home, "Library/Android/sdk/platform-tools/adb"),
+        os.path.join(home, "Android/Sdk/platform-tools/adb"),
+        "/opt/homebrew/bin/adb",
+        "/usr/local/bin/adb",
+        "/usr/bin/adb",
+    ]
+
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return ""
+
+
+ADB_PATH = find_adb()
+if ADB_PATH:
+    # bundletool 的 install-apks 内部会直接调用 adb，需要把 adb 所在目录补进 PATH
+    adb_dir = os.path.dirname(ADB_PATH)
+    path_dirs = os.environ.get("PATH", "").split(os.pathsep)
+    if adb_dir not in path_dirs:
+        os.environ["PATH"] = os.pathsep.join([adb_dir] + path_dirs)
+ADB = ADB_PATH or "adb"
 
 
 def get_resource_path(relative_path):
@@ -151,7 +190,7 @@ def run_system_command(command):
 def adb_shell_getprop(serial, prop):
     try:
         result = subprocess.run(
-            f'adb -s "{serial}" shell getprop {prop}',
+            f'{ADB} -s "{serial}" shell getprop {prop}',
             shell=True,
             check=True,
             stdout=subprocess.PIPE,
@@ -203,9 +242,14 @@ def center_window(window, width, height):
 
 
 def get_connected_devices():
+    if not ADB_PATH:
+        raise RuntimeError(
+            "未找到 adb，请安装 Android SDK Platform-Tools，"
+            "常见路径为 ~/Library/Android/sdk/platform-tools/adb"
+        )
     try:
         result = subprocess.run(
-            "adb devices",
+            f'"{ADB}" devices',
             shell=True,
             check=True,
             stdout=subprocess.PIPE,
